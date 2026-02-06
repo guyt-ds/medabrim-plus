@@ -1,0 +1,147 @@
+{
+  "name": "WhatsApp Response Router",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "whatsapp-response-webhook",
+        "options": {}
+      },
+      "id": "response-webhook",
+      "name": "WhatsApp Response Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 300],
+      "webhookId": "whatsapp-response",
+      "notes": "This webhook receives ALL incoming WhatsApp messages. It determines if the message is a response to a Stage 3 broadcast offer (yes/no) or a new Stage 1 absence report."
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={{ {\n  \"phone\": $json.entry[0].changes[0].value.messages[0].from,\n  \"message\": $json.entry[0].changes[0].value.messages[0].text.body,\n  \"timestamp\": $json.entry[0].changes[0].value.messages[0].timestamp\n} }}",
+        "options": {}
+      },
+      "id": "extract-response",
+      "name": "Extract Response Data",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "is-yes-or-no",
+              "leftValue": "={{ $json.message.trim() }}",
+              "rightValue": "^(כן|לא|yes|no)$",
+              "operator": {
+                "type": "string",
+                "operation": "regex"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "is-broadcast-response",
+      "name": "Is Broadcast Response?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [680, 300],
+      "notes": "Simple heuristic: if the message is just 'כן' or 'לא', treat it as a broadcast response. Otherwise, route to Stage 1 as a new message."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.WEBHOOK_URL }}webhook-waiting/response/' + $json.phone }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  \"response\": $json.message.trim()\n} }}"
+      },
+      "id": "resume-wait-node",
+      "name": "Resume Stage 3 Wait Node",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [900, 220],
+      "notes": "Posts the response to the Stage 3 Wait node's resume webhook, keyed by phone number."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.WEBHOOK_URL }}whatsapp-webhook",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $('WhatsApp Response Webhook').first().json }}"
+      },
+      "id": "forward-to-stage1",
+      "name": "Forward to Stage 1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [900, 420],
+      "notes": "Forwards the raw WhatsApp payload to Stage 1 for conversational intake."
+    }
+  ],
+  "connections": {
+    "WhatsApp Response Webhook": {
+      "main": [
+        [
+          {
+            "node": "Extract Response Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Response Data": {
+      "main": [
+        [
+          {
+            "node": "Is Broadcast Response?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Broadcast Response?": {
+      "main": [
+        [
+          {
+            "node": "Resume Stage 3 Wait Node",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Forward to Stage 1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    {
+      "name": "Router",
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "updatedAt": "2026-01-01T00:00:00.000Z"
+    }
+  ],
+  "triggerCount": 1,
+  "updatedAt": "2026-02-06T00:00:00.000Z",
+  "versionId": "1"
+}

@@ -1,0 +1,328 @@
+{
+  "name": "Stage 3 — Broadcast",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "stage3-broadcast",
+        "options": {}
+      },
+      "id": "stage3-webhook",
+      "name": "Stage 3 Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 300],
+      "webhookId": "stage3-broadcast"
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={{ {\n  \"substitution_request\": $json.body.substitution_request,\n  \"ranked_instructors\": $json.body.ranked_instructors,\n  \"current_index\": 0,\n  \"assigned\": false\n} }}",
+        "options": {}
+      },
+      "id": "init-broadcast",
+      "name": "Initialize Broadcast State",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "check-more-candidates",
+              "leftValue": "={{ $json.current_index }}",
+              "rightValue": "={{ $json.ranked_instructors.length }}",
+              "operator": {
+                "type": "number",
+                "operation": "lt"
+              }
+            },
+            {
+              "id": "check-not-assigned",
+              "leftValue": "={{ $json.assigned }}",
+              "rightValue": false,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "check-loop-condition",
+      "name": "More Candidates & Not Assigned?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={{ {\n  \"candidate\": $json.ranked_instructors[$json.current_index],\n  \"substitution_request\": $json.substitution_request,\n  \"ranked_instructors\": $json.ranked_instructors,\n  \"current_index\": $json.current_index,\n  \"assigned\": $json.assigned\n} }}",
+        "options": {}
+      },
+      "id": "get-current-candidate",
+      "name": "Get Current Candidate",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [900, 220]
+    },
+    {
+      "parameters": {
+        "phoneNumberId": "={{ $env.WHATSAPP_PHONE_NUMBER_ID }}",
+        "recipientPhoneNumber": "={{ $json.candidate.phone }}",
+        "textBody": "={{ 'שלום ' + $json.candidate.name + ',\\n\\nיש צורך בהחלפה:\\n📚 קורס: ' + $json.substitution_request.course + '\\n📅 תאריך: ' + $json.substitution_request.date + '\\n📍 מיקום: ' + $json.substitution_request.location + ' (' + $json.candidate.distance_text + ' ממך)\\n\\nהאם את/ה זמין/ה?\\nהשב/י \"כן\" לאישור או \"לא\" לדחייה.\\n\\n⏰ יש לך 15 דקות להגיב.' }}"
+      },
+      "id": "whatsapp-send-offer",
+      "name": "WhatsApp — Send Offer",
+      "type": "n8n-nodes-base.whatsApp",
+      "typeVersion": 2,
+      "position": [1120, 220],
+      "credentials": {
+        "whatsAppApi": {
+          "id": "WHATSAPP_CREDENTIAL_ID",
+          "name": "WhatsApp Business API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resume": "webhook",
+        "options": {
+          "webhookSuffix": "={{ '/response/' + $json.candidate.phone }}",
+          "timeout": "15",
+          "timeoutUnit": "minutes"
+        }
+      },
+      "id": "wait-for-response",
+      "name": "Wait for Response (15 min)",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [1340, 220],
+      "notes": "Waits up to 15 minutes for the instructor to respond via WhatsApp. The WhatsApp webhook handler (a separate mini-workflow) should POST to this wait node's resume URL when a response comes in from this specific phone number."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "check-accepted",
+              "leftValue": "={{ $json.body?.response || 'timeout' }}",
+              "rightValue": "כן",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "check-response",
+      "name": "Accepted?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1560, 220]
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={{ {\n  \"substitution_request\": $('Get Current Candidate').first().json.substitution_request,\n  \"replacement_instructor\": $('Get Current Candidate').first().json.candidate,\n  \"assigned\": true\n} }}",
+        "options": {}
+      },
+      "id": "mark-assigned",
+      "name": "Mark as Assigned",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1780, 140]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.WEBHOOK_URL }}stage4-closure",
+        "method": "POST",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json }}"
+      },
+      "id": "trigger-stage4",
+      "name": "Trigger Stage 4 — Closure",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2000, 140]
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={{ {\n  \"substitution_request\": $('Get Current Candidate').first().json.substitution_request,\n  \"ranked_instructors\": $('Get Current Candidate').first().json.ranked_instructors,\n  \"current_index\": $('Get Current Candidate').first().json.current_index + 1,\n  \"assigned\": false\n} }}",
+        "options": {}
+      },
+      "id": "increment-index",
+      "name": "Next Candidate",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1780, 340]
+    },
+    {
+      "parameters": {
+        "phoneNumberId": "={{ $env.WHATSAPP_PHONE_NUMBER_ID }}",
+        "recipientPhoneNumber": "={{ $env.MANAGER_PHONE_NUMBER }}",
+        "textBody": "={{ '⚠️ התראת מנהל — כל המדריכים דחו/לא הגיבו\\n\\nמדריך מקורי: ' + $json.substitution_request.original_instructor.name + '\\nקורס: ' + $json.substitution_request.course + '\\nתאריך: ' + $json.substitution_request.date + '\\nמיקום: ' + $json.substitution_request.location + '\\n\\nנדרש טיפול ידני — לא נמצא מחליף.' }}"
+      },
+      "id": "escalate-all-declined",
+      "name": "WhatsApp — All Declined, Escalate",
+      "type": "n8n-nodes-base.whatsApp",
+      "typeVersion": 2,
+      "position": [900, 440],
+      "credentials": {
+        "whatsAppApi": {
+          "id": "WHATSAPP_CREDENTIAL_ID",
+          "name": "WhatsApp Business API"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Stage 3 Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "Initialize Broadcast State",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Initialize Broadcast State": {
+      "main": [
+        [
+          {
+            "node": "More Candidates & Not Assigned?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "More Candidates & Not Assigned?": {
+      "main": [
+        [
+          {
+            "node": "Get Current Candidate",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "WhatsApp — All Declined, Escalate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Current Candidate": {
+      "main": [
+        [
+          {
+            "node": "WhatsApp — Send Offer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "WhatsApp — Send Offer": {
+      "main": [
+        [
+          {
+            "node": "Wait for Response (15 min)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait for Response (15 min)": {
+      "main": [
+        [
+          {
+            "node": "Accepted?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Accepted?": {
+      "main": [
+        [
+          {
+            "node": "Mark as Assigned",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Next Candidate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark as Assigned": {
+      "main": [
+        [
+          {
+            "node": "Trigger Stage 4 — Closure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Next Candidate": {
+      "main": [
+        [
+          {
+            "node": "More Candidates & Not Assigned?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    {
+      "name": "Stage 3",
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "updatedAt": "2026-01-01T00:00:00.000Z"
+    }
+  ],
+  "triggerCount": 1,
+  "updatedAt": "2026-02-06T00:00:00.000Z",
+  "versionId": "1"
+}

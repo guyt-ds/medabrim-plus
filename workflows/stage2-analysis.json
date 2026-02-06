@@ -1,0 +1,275 @@
+{
+  "name": "Stage 2 — Analysis & Filtering (The Brain)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "stage2-analysis",
+        "options": {}
+      },
+      "id": "stage2-webhook",
+      "name": "Stage 2 Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 300],
+      "webhookId": "stage2-analysis"
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={{ $json.body.substitution_request }}",
+        "options": {}
+      },
+      "id": "extract-request",
+      "name": "Extract Substitution Request",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.monday.com/v2",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "mondayComApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  \"query\": \"{ boards(ids: \" + $env.MONDAY_INSTRUCTORS_BOARD_ID + \") { items_page(query_params: { rules: [{ column_id: \\\"availability\\\", compare_value: [\\\"Available\\\"] }] }) { items { id name column_values { id text value } } } } }\"\n} }}"
+      },
+      "id": "monday-get-available",
+      "name": "Monday.com — Get Available Instructors",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [680, 300],
+      "credentials": {
+        "mondayComApi": {
+          "id": "MONDAY_CREDENTIAL_ID",
+          "name": "Monday.com API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Filter instructors by credentials matching the requested course\nconst request = $('Extract Substitution Request').first().json;\nconst items = $input.first().json.data.boards[0].items_page.items;\nconst requiredCourse = request.course;\n\nconst qualified = items.filter(instructor => {\n  // Exclude the original instructor\n  if (instructor.id === request.original_instructor.monday_item_id) {\n    return false;\n  }\n  \n  // Check credentials/courses — adapt column_id to your board\n  const credentialsCol = instructor.column_values.find(c => c.id === 'credentials');\n  const coursesCol = instructor.column_values.find(c => c.id === 'courses');\n  \n  let hasCredential = false;\n  \n  if (credentialsCol && credentialsCol.text) {\n    hasCredential = credentialsCol.text.toLowerCase().includes(requiredCourse.toLowerCase());\n  }\n  \n  if (!hasCredential && coursesCol && coursesCol.text) {\n    hasCredential = coursesCol.text.toLowerCase().includes(requiredCourse.toLowerCase());\n  }\n  \n  return hasCredential;\n});\n\n// Extract addresses for Google Maps distance calculation\nconst instructorsWithAddress = qualified.map(instructor => {\n  const locationCol = instructor.column_values.find(c => c.id === 'location');\n  const phoneCol = instructor.column_values.find(c => c.id === 'phone');\n  \n  return {\n    monday_item_id: instructor.id,\n    name: instructor.name,\n    phone: phoneCol ? phoneCol.text : '',\n    address: locationCol ? locationCol.text : '',\n    column_values: instructor.column_values\n  };\n});\n\nreturn [{\n  json: {\n    qualified_instructors: instructorsWithAddress,\n    course_location: request.location,\n    count: instructorsWithAddress.length\n  }\n}];"
+      },
+      "id": "filter-credentials",
+      "name": "Filter by Credentials",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "check-has-candidates",
+              "leftValue": "={{ $json.count }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "has-candidates",
+      "name": "Candidates Found?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1120, 300]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://maps.googleapis.com/maps/api/distancematrix/json",
+        "authentication": "none",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "origins",
+              "value": "={{ $json.qualified_instructors.map(i => encodeURIComponent(i.address)).join('|') }}"
+            },
+            {
+              "name": "destinations",
+              "value": "={{ encodeURIComponent($json.course_location) }}"
+            },
+            {
+              "name": "key",
+              "value": "={{ $env.GOOGLE_MAPS_API_KEY }}"
+            },
+            {
+              "name": "language",
+              "value": "he"
+            }
+          ]
+        }
+      },
+      "id": "google-maps-distance",
+      "name": "Google Maps — Distance Matrix",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1340, 220]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Rank instructors by distance from the course location\nconst distanceData = $input.first().json;\nconst instructors = $('Filter by Credentials').first().json.qualified_instructors;\nconst request = $('Extract Substitution Request').first().json;\n\nconst ranked = instructors.map((instructor, index) => {\n  const element = distanceData.rows[index]?.elements[0];\n  \n  return {\n    ...instructor,\n    distance_meters: element?.distance?.value || 999999,\n    distance_text: element?.distance?.text || 'Unknown',\n    duration_text: element?.duration?.text || 'Unknown',\n    duration_seconds: element?.duration?.value || 999999\n  };\n});\n\n// Sort by distance (closest first)\nranked.sort((a, b) => a.distance_meters - b.distance_meters);\n\n// Take top 10 candidates max\nconst topCandidates = ranked.slice(0, 10);\n\nreturn [{\n  json: {\n    substitution_request: request,\n    ranked_instructors: topCandidates,\n    total_candidates: topCandidates.length\n  }\n}];"
+      },
+      "id": "rank-by-distance",
+      "name": "Rank by Distance",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1560, 220]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.WEBHOOK_URL }}stage3-broadcast",
+        "method": "POST",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json }}"
+      },
+      "id": "trigger-stage3",
+      "name": "Trigger Stage 3 — Broadcast",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1780, 220]
+    },
+    {
+      "parameters": {
+        "phoneNumberId": "={{ $env.WHATSAPP_PHONE_NUMBER_ID }}",
+        "recipientPhoneNumber": "={{ $env.MANAGER_PHONE_NUMBER }}",
+        "textBody": "={{ '⚠️ התראת מנהל — לא נמצאו מדריכים זמינים\\n\\nמדריך מקורי: ' + $('Extract Substitution Request').first().json.original_instructor.name + '\\nקורס: ' + $('Extract Substitution Request').first().json.course + '\\nתאריך: ' + $('Extract Substitution Request').first().json.date + '\\nמיקום: ' + $('Extract Substitution Request').first().json.location + '\\nסיבה: ' + $('Extract Substitution Request').first().json.absence_reason + '\\n\\nנדרש טיפול ידני.' }}"
+      },
+      "id": "escalate-to-manager",
+      "name": "WhatsApp — Escalate to Manager",
+      "type": "n8n-nodes-base.whatsApp",
+      "typeVersion": 2,
+      "position": [1340, 440],
+      "credentials": {
+        "whatsAppApi": {
+          "id": "WHATSAPP_CREDENTIAL_ID",
+          "name": "WhatsApp Business API"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Stage 2 Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "Extract Substitution Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Substitution Request": {
+      "main": [
+        [
+          {
+            "node": "Monday.com — Get Available Instructors",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Monday.com — Get Available Instructors": {
+      "main": [
+        [
+          {
+            "node": "Filter by Credentials",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter by Credentials": {
+      "main": [
+        [
+          {
+            "node": "Candidates Found?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Candidates Found?": {
+      "main": [
+        [
+          {
+            "node": "Google Maps — Distance Matrix",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "WhatsApp — Escalate to Manager",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Maps — Distance Matrix": {
+      "main": [
+        [
+          {
+            "node": "Rank by Distance",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rank by Distance": {
+      "main": [
+        [
+          {
+            "node": "Trigger Stage 3 — Broadcast",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    {
+      "name": "Stage 2",
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "updatedAt": "2026-01-01T00:00:00.000Z"
+    }
+  ],
+  "triggerCount": 1,
+  "updatedAt": "2026-02-06T00:00:00.000Z",
+  "versionId": "1"
+}

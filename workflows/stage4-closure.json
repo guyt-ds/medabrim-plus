@@ -1,0 +1,222 @@
+{
+  "name": "Stage 4 — Closure & Onboarding",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "stage4-closure",
+        "options": {}
+      },
+      "id": "stage4-webhook",
+      "name": "Stage 4 Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 300],
+      "webhookId": "stage4-closure"
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={{ $json.body }}",
+        "options": {}
+      },
+      "id": "extract-assignment",
+      "name": "Extract Assignment Data",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.monday.com/v2",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "mondayComApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  \"query\": \"mutation { create_item(board_id: \" + $env.MONDAY_OPERATIONS_BOARD_ID + \", item_name: \\\"החלפה — \" + $json.substitution_request.course + \" — \" + $json.substitution_request.date + \"\\\", column_values: \\\"\" + JSON.stringify({\n    original_instructor: $json.substitution_request.original_instructor.name,\n    replacement_instructor: $json.replacement_instructor.name,\n    course: $json.substitution_request.course,\n    date: $json.substitution_request.date,\n    location: $json.substitution_request.location,\n    status: \"Assigned\",\n    absence_reason: $json.substitution_request.absence_reason\n  }).replace(/\\\"/g, '\\\\\\\"') + \"\\\") { id } }\"\n} }}"
+      },
+      "id": "monday-create-ops-item",
+      "name": "Monday.com — Create Operations Item",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [680, 300],
+      "credentials": {
+        "mondayComApi": {
+          "id": "MONDAY_CREDENTIAL_ID",
+          "name": "Monday.com API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.monday.com/v2",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "mondayComApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  \"query\": \"{ items(ids: [\" + $('Extract Assignment Data').first().json.replacement_instructor.monday_item_id + \"]) { column_values(ids: [\\\"project_file_link\\\"]) { text value } } }\"\n} }}"
+      },
+      "id": "monday-get-project-file",
+      "name": "Monday.com — Get Project File Link",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [680, 520],
+      "credentials": {
+        "mondayComApi": {
+          "id": "MONDAY_CREDENTIAL_ID",
+          "name": "Monday.com API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "phoneNumberId": "={{ $env.WHATSAPP_PHONE_NUMBER_ID }}",
+        "recipientPhoneNumber": "={{ $('Extract Assignment Data').first().json.replacement_instructor.phone }}",
+        "textBody": "={{ 'שלום ' + $('Extract Assignment Data').first().json.replacement_instructor.name + ',\\n\\nתודה שהסכמת להחליף! הנה הפרטים:\\n\\n📚 קורס: ' + $('Extract Assignment Data').first().json.substitution_request.course + '\\n📅 תאריך: ' + $('Extract Assignment Data').first().json.substitution_request.date + '\\n📍 מיקום: ' + $('Extract Assignment Data').first().json.substitution_request.location + '\\n👤 מחליף/ה את: ' + $('Extract Assignment Data').first().json.substitution_request.original_instructor.name + '\\n\\n📁 קישור לתיק הפרויקט: ' + ($json.data?.items?.[0]?.column_values?.[0]?.text || 'לא זמין — פנה למנהל/ת') + '\\n\\nבהצלחה!' }}"
+      },
+      "id": "whatsapp-send-details-to-replacement",
+      "name": "WhatsApp — Send Details to Replacement",
+      "type": "n8n-nodes-base.whatsApp",
+      "typeVersion": 2,
+      "position": [960, 400],
+      "credentials": {
+        "whatsAppApi": {
+          "id": "WHATSAPP_CREDENTIAL_ID",
+          "name": "WhatsApp Business API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "phoneNumberId": "={{ $env.WHATSAPP_PHONE_NUMBER_ID }}",
+        "recipientPhoneNumber": "={{ $('Extract Assignment Data').first().json.substitution_request.original_instructor.phone }}",
+        "textBody": "={{ 'שלום ' + $('Extract Assignment Data').first().json.substitution_request.original_instructor.name + ',\\n\\nעדכון: נמצא מחליף/ה לקורס שלך.\\n\\n👤 מחליף/ה: ' + $('Extract Assignment Data').first().json.replacement_instructor.name + '\\n📚 קורס: ' + $('Extract Assignment Data').first().json.substitution_request.course + '\\n📅 תאריך: ' + $('Extract Assignment Data').first().json.substitution_request.date + '\\n\\nהחלמה מהירה! 🙏' }}"
+      },
+      "id": "whatsapp-notify-original",
+      "name": "WhatsApp — Notify Original Instructor",
+      "type": "n8n-nodes-base.whatsApp",
+      "typeVersion": 2,
+      "position": [1200, 400],
+      "credentials": {
+        "whatsAppApi": {
+          "id": "WHATSAPP_CREDENTIAL_ID",
+          "name": "WhatsApp Business API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "phoneNumberId": "={{ $env.WHATSAPP_PHONE_NUMBER_ID }}",
+        "recipientPhoneNumber": "={{ $env.MANAGER_PHONE_NUMBER }}",
+        "textBody": "={{ '✅ החלפה הושלמה\\n\\n👤 מקורי: ' + $('Extract Assignment Data').first().json.substitution_request.original_instructor.name + '\\n👤 מחליף: ' + $('Extract Assignment Data').first().json.replacement_instructor.name + '\\n📚 קורס: ' + $('Extract Assignment Data').first().json.substitution_request.course + '\\n📅 תאריך: ' + $('Extract Assignment Data').first().json.substitution_request.date }}"
+      },
+      "id": "whatsapp-notify-manager",
+      "name": "WhatsApp — Notify Manager (Summary)",
+      "type": "n8n-nodes-base.whatsApp",
+      "typeVersion": 2,
+      "position": [1440, 400],
+      "credentials": {
+        "whatsAppApi": {
+          "id": "WHATSAPP_CREDENTIAL_ID",
+          "name": "WhatsApp Business API"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Stage 4 Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "Extract Assignment Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Assignment Data": {
+      "main": [
+        [
+          {
+            "node": "Monday.com — Create Operations Item",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Monday.com — Get Project File Link",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Monday.com — Get Project File Link": {
+      "main": [
+        [
+          {
+            "node": "WhatsApp — Send Details to Replacement",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "WhatsApp — Send Details to Replacement": {
+      "main": [
+        [
+          {
+            "node": "WhatsApp — Notify Original Instructor",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "WhatsApp — Notify Original Instructor": {
+      "main": [
+        [
+          {
+            "node": "WhatsApp — Notify Manager (Summary)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    {
+      "name": "Stage 4",
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "updatedAt": "2026-01-01T00:00:00.000Z"
+    }
+  ],
+  "triggerCount": 1,
+  "updatedAt": "2026-02-06T00:00:00.000Z",
+  "versionId": "1"
+}

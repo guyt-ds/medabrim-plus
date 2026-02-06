@@ -1,0 +1,433 @@
+{
+  "name": "Stage 1 — Ingestion & Verification",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "whatsapp-webhook",
+        "options": {}
+      },
+      "id": "whatsapp-trigger",
+      "name": "WhatsApp Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 300],
+      "webhookId": "whatsapp-incoming"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "check-message-type",
+              "leftValue": "={{ $json.entry[0].changes[0].value.messages[0].type }}",
+              "rightValue": "text",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "filter-text-messages",
+      "name": "Filter Text Messages",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={{ {\n  \"phone\": $json.entry[0].changes[0].value.messages[0].from,\n  \"message\": $json.entry[0].changes[0].value.messages[0].text.body,\n  \"timestamp\": $json.entry[0].changes[0].value.messages[0].timestamp,\n  \"wa_message_id\": $json.entry[0].changes[0].value.messages[0].id\n} }}",
+        "options": {}
+      },
+      "id": "extract-message-data",
+      "name": "Extract Message Data",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "resource": "board",
+        "operation": "getAll",
+        "boardId": "={{ $env.MONDAY_INSTRUCTORS_BOARD_ID }}",
+        "additionalFields": {},
+        "options": {}
+      },
+      "id": "monday-lookup-instructor",
+      "name": "Monday.com — Lookup Instructor",
+      "type": "n8n-nodes-base.mondayCom",
+      "typeVersion": 2,
+      "position": [900, 300],
+      "credentials": {
+        "mondayComApi": {
+          "id": "MONDAY_CREDENTIAL_ID",
+          "name": "Monday.com API"
+        }
+      },
+      "notes": "TODO: Replace with items_page query filtered by phone number. The native Monday node may not support column-value filtering directly — use an HTTP Request node with the GraphQL query from docs/board-schema.md instead."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.monday.com/v2",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "mondayComApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  \"query\": \"{ boards(ids: \" + $env.MONDAY_INSTRUCTORS_BOARD_ID + \") { items_page(limit: 1, query_params: { rules: [{ column_id: \\\"phone\\\", compare_value: [\\\"\" + $('Extract Message Data').item.json.phone + \"\\\"] }] }) { items { id name column_values { id text value } } } } }\"\n} }}"
+      },
+      "id": "monday-find-by-phone",
+      "name": "Monday.com — Find Instructor by Phone",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [900, 520],
+      "credentials": {
+        "mondayComApi": {
+          "id": "MONDAY_CREDENTIAL_ID",
+          "name": "Monday.com API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "check-instructor-found",
+              "leftValue": "={{ $json.data.boards[0].items_page.items.length }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "check-instructor-exists",
+      "name": "Instructor Found?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1120, 520]
+    },
+    {
+      "parameters": {
+        "agent": "conversationalAgent",
+        "promptType": "define",
+        "text": "={{ $('Extract Message Data').item.json.message }}",
+        "options": {
+          "systemMessage": "You are a WhatsApp-based assistant for \"Moked Medabrim Plus\" (מוקד מדברים פלוס), an instructor replacement management system. You communicate in Hebrew.\n\nThe instructor {{ $('Monday.com — Find Instructor by Phone').item.json.data.boards[0].items_page.items[0].name }} has sent a message reporting an absence.\n\nYour job is to collect the following information:\n1. **סיבת היעדרות** (Absence reason) — why they can't teach\n2. **שם הקורס** (Course name) — which course needs a replacement\n3. **תאריך** (Date) — when the absence will be\n4. **מיקום** (Location) — where the course takes place (if not already known)\n\nRules:\n- Be polite, concise, and professional in Hebrew.\n- If the instructor provides all information in one message, acknowledge and confirm.\n- If information is missing, ask for it one item at a time.\n- Course names must be validated — if the name doesn't match known courses, ask for clarification.\n- Once all 4 fields are collected, output a JSON summary with keys: reason, course, date, location.\n\nKnown courses for this instructor: {{ $('Monday.com — Find Instructor by Phone').item.json.data.boards[0].items_page.items[0].column_values }}\n\nRespond in Hebrew only."
+        }
+      },
+      "id": "ai-agent-intake",
+      "name": "AI Agent — Intake Conversation",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 1.7,
+      "position": [1340, 440]
+    },
+    {
+      "parameters": {
+        "model": "claude-sonnet-4-5-20250929",
+        "options": {
+          "maxTokensToSample": 1024,
+          "temperature": 0.3
+        }
+      },
+      "id": "claude-model",
+      "name": "Claude Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.3,
+      "position": [1360, 640],
+      "credentials": {
+        "anthropicApi": {
+          "id": "ANTHROPIC_CREDENTIAL_ID",
+          "name": "Anthropic API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sessionIdType": "customKey",
+        "sessionKey": "={{ $('Extract Message Data').item.json.phone }}"
+      },
+      "id": "memory-buffer",
+      "name": "Window Buffer Memory",
+      "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+      "typeVersion": 1.3,
+      "position": [1540, 640]
+    },
+    {
+      "parameters": {
+        "phoneNumberId": "={{ $env.WHATSAPP_PHONE_NUMBER_ID }}",
+        "recipientPhoneNumber": "={{ $('Extract Message Data').item.json.phone }}",
+        "textBody": "={{ $json.output }}"
+      },
+      "id": "whatsapp-reply",
+      "name": "WhatsApp — Send Reply",
+      "type": "n8n-nodes-base.whatsApp",
+      "typeVersion": 2,
+      "position": [1560, 440],
+      "credentials": {
+        "whatsAppApi": {
+          "id": "WHATSAPP_CREDENTIAL_ID",
+          "name": "WhatsApp Business API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "phoneNumberId": "={{ $env.WHATSAPP_PHONE_NUMBER_ID }}",
+        "recipientPhoneNumber": "={{ $('Extract Message Data').item.json.phone }}",
+        "textBody": "שלום, המספר שלך אינו מזוהה במערכת. אנא פנה למנהל/ת."
+      },
+      "id": "whatsapp-unknown-instructor",
+      "name": "WhatsApp — Unknown Instructor",
+      "type": "n8n-nodes-base.whatsApp",
+      "typeVersion": 2,
+      "position": [1340, 700],
+      "credentials": {
+        "whatsAppApi": {
+          "id": "WHATSAPP_CREDENTIAL_ID",
+          "name": "WhatsApp Business API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "check-json-complete",
+              "leftValue": "={{ $json.output }}",
+              "rightValue": "\"reason\"",
+              "operator": {
+                "type": "string",
+                "operation": "contains"
+              }
+            },
+            {
+              "id": "check-json-has-course",
+              "leftValue": "={{ $json.output }}",
+              "rightValue": "\"course\"",
+              "operator": {
+                "type": "string",
+                "operation": "contains"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "check-data-complete",
+      "name": "All Data Collected?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1780, 440],
+      "notes": "Checks if the AI agent output contains the structured JSON with all required fields. If yes, pass to Stage 2. If no, the conversation continues on next incoming message."
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={{ JSON.parse($json.output.match(/\\{[\\s\\S]*\\}/)[0]) }}",
+        "options": {}
+      },
+      "id": "parse-structured-data",
+      "name": "Parse Structured Data",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [2000, 360],
+      "notes": "Extracts the JSON object from the AI agent's response containing: reason, course, date, location"
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.WEBHOOK_URL }}stage2-analysis",
+        "method": "POST",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  \"substitution_request\": {\n    \"original_instructor\": {\n      \"phone\": $('Extract Message Data').item.json.phone,\n      \"name\": $('Monday.com — Find Instructor by Phone').item.json.data.boards[0].items_page.items[0].name,\n      \"monday_item_id\": $('Monday.com — Find Instructor by Phone').item.json.data.boards[0].items_page.items[0].id\n    },\n    \"absence_reason\": $json.reason,\n    \"course\": $json.course,\n    \"date\": $json.date,\n    \"location\": $json.location\n  }\n} }}"
+      },
+      "id": "trigger-stage2",
+      "name": "Trigger Stage 2 — Analysis",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2220, 360]
+    }
+  ],
+  "connections": {
+    "WhatsApp Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "Filter Text Messages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter Text Messages": {
+      "main": [
+        [
+          {
+            "node": "Extract Message Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Message Data": {
+      "main": [
+        [
+          {
+            "node": "Monday.com — Find Instructor by Phone",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Monday.com — Find Instructor by Phone": {
+      "main": [
+        [
+          {
+            "node": "Instructor Found?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Instructor Found?": {
+      "main": [
+        [
+          {
+            "node": "AI Agent — Intake Conversation",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "WhatsApp — Unknown Instructor",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent — Intake Conversation": {
+      "main": [
+        [
+          {
+            "node": "WhatsApp — Send Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claude Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Agent — Intake Conversation",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Window Buffer Memory": {
+      "ai_memory": [
+        [
+          {
+            "node": "AI Agent — Intake Conversation",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "WhatsApp — Send Reply": {
+      "main": [
+        [
+          {
+            "node": "All Data Collected?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "All Data Collected?": {
+      "main": [
+        [
+          {
+            "node": "Parse Structured Data",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Parse Structured Data": {
+      "main": [
+        [
+          {
+            "node": "Trigger Stage 2 — Analysis",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    {
+      "name": "Stage 1",
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "updatedAt": "2026-01-01T00:00:00.000Z"
+    }
+  ],
+  "triggerCount": 1,
+  "updatedAt": "2026-02-06T00:00:00.000Z",
+  "versionId": "1"
+}
